@@ -18,6 +18,7 @@ type Rule struct {
 	Loc     *Coord
 	Resolve func()
 	Deps    []string
+	Offset  *Coord
 }
 
 func average(a, b Coord) Coord {
@@ -98,31 +99,113 @@ func main() {
 			y, _ := strconv.Atoi(c[1])
 			oper := Coord{x, y}
 			item.Resolve = func() {
-				loc := add(*items[item.Deps[0]].Loc(), oper)
+				loc := add(*items[item.Deps[0]].Loc(), *item.Offset)
 				item.Loc = &loc
 			}
+			item.Offset = &oper
 			item.Deps = []string{target}
 
 			var inverse Rule
 			inverse.Resolve = func() {
-				loc := add(*items[inverse.Deps[0]].Loc(), negate(oper))
+				loc := add(*items[inverse.Deps[0]].Loc(), *inverse.Offset)
 				inverse.Loc = &loc
 			}
+			neg := negate(oper)
+			inverse.Offset = &neg
 			inverse.Deps = []string{name}
 			items[target] = append(items[target], &inverse)
 		}
 		items[name] = append(items[name], &item)
 	}
+
+	for {
+		changed := normalise(items)
+		if !changed {
+			break
+		}
+	}
 	resolve(items)
+	var missing int
+	for _, v := range items {
+		if v.Loc() == nil {
+			missing++
+		}
+	}
+	fmt.Printf("Missing %d of %d\n", missing, len(items))
 	fmt.Printf("%d,%d\n", items["SHOVEL"].Loc().X, items["SHOVEL"].Loc().Y)
-	// Crashes; back resolving doesn't work (probably N variables N equations elimination of vars bs)
-	// fmt.Printf("%d,%d\n", items["X"].Loc().X, items["X"].Loc().Y)
+	fmt.Printf("%d,%d\n", items["X"].Loc().X, items["X"].Loc().Y)
+}
+
+func normalise(items map[string]Indeterminate) bool {
+	aliases := make(map[[2]string][]string)
+	type key struct {
+		target string
+		offset Coord
+	}
+	alias2 := make(map[key][]string)
+	for name, v := range items {
+		for _, r := range v {
+			switch len(r.Deps) {
+			case 1:
+				target := r.Deps[0]
+				alias2[key{name, *r.Offset}] = append(alias2[key{name, *r.Offset}], target)
+			case 2:
+				a, b := r.Deps[0], r.Deps[1]
+				aliases[[2]string{a, b}] = append(aliases[[2]string{a, b}], name)
+				aliases[[2]string{b, a}] = append(aliases[[2]string{b, a}], name)
+				aliases[[2]string{a, name}] = append(aliases[[2]string{a, name}], b)
+				aliases[[2]string{name, a}] = append(aliases[[2]string{name, a}], b)
+				aliases[[2]string{b, name}] = append(aliases[[2]string{b, name}], a)
+				aliases[[2]string{name, b}] = append(aliases[[2]string{name, b}], a)
+			}
+		}
+	}
+
+	substitutions := make(map[string]string)
+	for _, v := range aliases {
+		if len(v) == 1 {
+			continue
+		}
+		target := v[0]
+		for _, alias := range v[1:] {
+			if alias != target {
+				substitutions[alias] = target
+			}
+		}
+	}
+	for _, v := range alias2 {
+		if len(v) == 1 {
+			continue
+		}
+		target := v[0]
+		for _, alias := range v[1:] {
+			if alias != target {
+				substitutions[alias] = target
+			}
+		}
+	}
+
+	for alias, target := range substitutions {
+		fmt.Printf("substituting %s to %s\n", alias, target)
+		items[target] = append(items[target], items[alias]...)
+		delete(items, alias)
+		for _, v := range items {
+			for _, r := range v {
+				for i, dep := range r.Deps {
+					if dep == alias {
+						r.Deps[i] = target
+					}
+				}
+			}
+		}
+	}
+	return len(substitutions) > 0
 }
 
 func resolve(items map[string]Indeterminate) {
 	for {
 		var changed bool
-		for name, v := range items {
+		for _, v := range items {
 			if v.Loc() != nil {
 				continue
 			}
@@ -132,10 +215,6 @@ func resolve(items map[string]Indeterminate) {
 					if d, found := items[dep]; !found || d.Loc() == nil {
 						continue itemLoop
 					}
-				}
-				if u.Resolve == nil {
-					fmt.Printf("%s has no resolve but we were asked to look it up\n", name)
-					continue
 				}
 				changed = true
 				u.Resolve()
